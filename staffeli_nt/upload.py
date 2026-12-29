@@ -3,6 +3,7 @@ import os
 import tempfile
 
 from canvasapi import Canvas  # type: ignore[import-untyped]
+from rich.markup import escape
 
 from . import console as con
 from .util import download, write_file
@@ -11,9 +12,11 @@ from .vas import GradingSheet, load_gradingsheet, load_meta_or_exit, load_templa
 NAME_SHEET = 'grade.yml'
 
 
-def grade(submission, grade, feedback, dry_run=True):
-    # bail if dry
-    con.print_info(f'Submit: user_id={submission.user_id}, grade={grade}')
+def grade(submission, grade, feedback, dry_run=True, *, student_name: str | None = None):
+    recipient = f'user_id: {submission.user_id}'
+    if student_name:
+        recipient = f'{escape(student_name)} ({recipient})'
+    con.print_info(f'Submit: {recipient}, grade={grade}')
 
     # check if feedback is already uploaded
     duplicate = False
@@ -50,14 +53,14 @@ def grade(submission, grade, feedback, dry_run=True):
 
     # upload feedback if new
     if duplicate:
-        con.print_info(f'Feedback already uploaded for user_id: {submission.user_id}')
+        con.print_info(f'Feedback already uploaded for {recipient}')
 
     if dry_run:
-        con.print_info(f'Would set grade to {grade} for user_id: {submission.user_id}')
+        con.print_info(f'Would set grade to {grade} for {recipient}')
         return
 
     if not duplicate:
-        con.print_info(f'Uploading new feedback: {submission.user_id}')
+        con.print_info(f'Uploading new feedback for {recipient}')
         with tempfile.TemporaryDirectory() as c_dir:
             f_path = os.path.join(c_dir, 'feedback.txt')
             with open(f_path, 'w') as f:
@@ -65,7 +68,7 @@ def grade(submission, grade, feedback, dry_run=True):
             submission.upload_comment(f_path)
 
     # set grade
-    con.print_info(f'Setting grade to {grade} for user_id: {submission.user_id}')
+    con.print_info(f'Setting grade to {grade} for {recipient}')
     submission.edit(submission={'posted_grade': grade})
 
 
@@ -153,12 +156,12 @@ Run with --debug for detailed error information."""
     if graded is False:
         con.print_warning('Grading is not complete')
 
-    # construct reverse map[user] -> grading sheet
+    # Keep each student alongside their (possibly shared) grading sheet.
     handins = {}
     for _, sheet in sheets:
         for student in sheet.students:
             assert student.id not in handins, 'student assigned multiple sheets'
-            handins[student.id] = sheet
+            handins[student.id] = (student, sheet)
 
     canvas = Canvas(api_url, api_key)
     course = canvas.get_course(meta.course.id)
@@ -177,18 +180,18 @@ Run with --debug for detailed error information."""
     else:
         con.print_info('Doing a dry-run...')
 
-    for stud_id, sheet in handins.items():
-        submission = assignment.get_submission(stud_id, include=['submission_comments'])
+    for student, sheet in handins.values():
+        submission = assignment.get_submission(student.id, include=['submission_comments'])
 
         # total score
         total = sheet.get_grade(tmpl)
         if total is None and live:
             continue
 
-        grade(submission, total, tmpl.format_md(sheet), dry_run=not live)
+        grade(submission, total, tmpl.format_md(sheet), dry_run=not live, student_name=student.name)
 
         if step:
-            con.print(f'[info]Feedback for {stud_id}:[/info]')
+            con.print(f'[info]Feedback for {escape(student.name)} ({student.id}):[/info]')
             con.print(tmpl.format_md(sheet))
             con.print('-----------------------------------\n')
             input()
